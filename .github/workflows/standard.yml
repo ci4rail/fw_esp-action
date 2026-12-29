@@ -13,22 +13,38 @@ on:
         required: false
         type: boolean
         default: false
-      teststation-broker:
-        description: "IP:Port of MQTT broker where test station listens to"
-        type: string
-        required: true
-      teststation-master-topic:
-        description: "teststation request is published to <master-topic>/request"
+      test-setups:
+        description: |
+          JSON list of the test setups to run the hardware tests on, in parallel. Empty: no hardware tests. Per setup:
+            name:         unique name
+            broker:       IP:Port of the MQTT broker of the test station
+            master-topic: the request is published to <master-topic>/request
+            environment:  newline-delimited KEY=VALUE entries for the test bundle (optional)
         required: false
         type: string
-        default: "teststation"
+        default: "[]"
       teststation-request-timeout:
-        description: "Time in seconds to wait for teststation to become available"
+        description: "Time in seconds to wait for a test station to become available"
         required: false
         type: number
         default: 3600
-      test-environment:
-        description: "Newline-delimited KEY=VALUE entries to include in the test bundle"
+      test-timeout-minutes:
+        description: "Time limit of a hardware test, including the wait for the test station"
+        required: false
+        type: number
+        default: 360
+      tests-required:
+        description: "Whether a failed hardware test fails the workflow and prevents the release. If false, it is only reported"
+        required: false
+        type: boolean
+        default: true
+      release:
+        description: "Whether to release on tags. If false, the caller releases with release.yml"
+        required: false
+        type: boolean
+        default: true
+      artifact-prefix:
+        description: "Prefix of all artifact names. Needed if a workflow run calls several build workflows"
         required: false
         type: string
         default: ""
@@ -93,11 +109,11 @@ jobs:
           '
 
       - name: Start esp-idf Devcontainer
-        uses: ci4rail/fw_esp-action/actions/setup_devcontainer@v13
+        uses: ci4rail/fw_esp-action/actions/setup_devcontainer@v14
 
       - name: Build App
         id: build_app
-        uses: ci4rail/fw_esp-action/actions/build_app@v13
+        uses: ci4rail/fw_esp-action/actions/build_app@v14
         with:
           app-build-command: make build
           build-dfu: ${{ inputs.build-dfu == true }}
@@ -105,14 +121,14 @@ jobs:
       - name: Build Appv2
         if: ${{ inputs.build-appv2 == true }}
         id: build_appv2
-        uses: ci4rail/fw_esp-action/actions/build_app@v13
+        uses: ci4rail/fw_esp-action/actions/build_app@v14
         with:
           app-build-command: make build_appv2
           build-dir: build_appv2
 
       - name: Generate Licensing Info
         if: ${{ inputs.generate-licensing-info == true }}
-        uses: ci4rail/fw_esp-action/actions/licensing@v13
+        uses: ci4rail/fw_esp-action/actions/licensing@v14
         id: licensing
         with:
           build-dir: ${{ steps.build_app.outputs.build-dir }}
@@ -123,7 +139,7 @@ jobs:
 
       - name: Create firmware package
         id: create_fwpkg
-        uses: ci4rail/fw_esp-action/actions/create_firmware_package@v13
+        uses: ci4rail/fw_esp-action/actions/create_firmware_package@v14
         with:
           output-file-suffix: ""
           app-binary: ${{ steps.build_app.outputs.app-file-path }}
@@ -136,7 +152,7 @@ jobs:
           mv ${{ steps.create_fwpkg.outputs.fwpkg }} ${{ steps.build_app.outputs.build-dir }}/
 
       - name: Build Merged Factory binary
-        uses: ci4rail/fw_esp-action/actions/factory_image@v13
+        uses: ci4rail/fw_esp-action/actions/factory_image@v14
         with:
           chip: ${{ steps.build_app.outputs.chip }}
           build-dir: ${{ steps.build_app.outputs.build-dir }}
@@ -172,70 +188,66 @@ jobs:
       - name: Upload build outputs to artifact storage
         uses: actions/upload-artifact@v4
         with:
-          name: build_output
+          name: ${{ inputs.artifact-prefix }}build_output
           path: artifact/
+
+      - name: Stage release assets
+        shell: bash
+        run: |
+          build_dir="${{ steps.build_app.outputs.build-dir }}"
+          mkdir -p release/private release/public
+          cp -- "${{ steps.build_app.outputs.app-file-path }}" "$build_dir/${{ steps.create_fwpkg.outputs.fwpkg }}" release/public/
+          licensing_info="${{ steps.licensing.outputs.licensing-info-path }}"
+          if [[ -n "$licensing_info" ]]; then
+            cp -- "$licensing_info" release/public/
+          fi
+          cp -- release/public/* release/private/
+          cp -- "$build_dir/${{ steps.build_app.outputs.project-name }}-${{ steps.build_app.outputs.version }}-factory.bin" release/private/
+
+      - name: Upload release assets to artifact storage
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-prefix }}release-assets-standard
+          path: release/
+          retention-days: 2
 
       - name: tear down devcontainer
         if: ${{ always() }}
-        uses: ci4rail/fw_esp-action/actions/teardown_devcontainer@v13
+        uses: ci4rail/fw_esp-action/actions/teardown_devcontainer@v14
 
   test:
-    if: inputs.teststation-broker != ''
+    if: inputs.test-setups != '[]'
     needs: [build]
     runs-on: [self-hosted, linux, x64]
+    name: test (${{ matrix.setup.name }})
+    timeout-minutes: ${{ inputs.test-timeout-minutes }}
+    continue-on-error: ${{ !inputs.tests-required }}
+    strategy:
+      fail-fast: false
+      matrix:
+        setup: ${{ fromJSON(inputs.test-setups) }}
     steps:
       - name: Execute Test on Test station
-        uses: ci4rail/fw_esp-action/actions/test@v13
+        uses: ci4rail/fw_esp-action/actions/test@v14
         id: test
         with:
-          teststation-broker: ${{ inputs.teststation-broker }}
-          teststation-master-topic: ${{ inputs.teststation-master-topic }}
+          teststation-broker: ${{ matrix.setup.broker }}
+          teststation-master-topic: ${{ matrix.setup.master-topic }}
           teststation-request-timeout: ${{ inputs.teststation-request-timeout }}
           access-token: ${{ secrets.access-token }}
-          #project-name: ${{ needs.build.outputs.project-name }}
-          artifact-name: build_output
-          test-environment: ${{ inputs.test-environment }}
-          #version: ${{ needs.build.outputs.version }}
+          artifact-name: ${{ inputs.artifact-prefix }}build_output
+          bundle-name: ${{ inputs.artifact-prefix }}test-bundle-${{ matrix.setup.name }}
+          test-environment: ${{ matrix.setup.environment }}
 
   release:
     needs: [build, test]
-    if: ${{ always() && (github.ref_type == 'tag') && (needs.test.result == 'success' || needs.test.result == 'skipped') && (needs.build.result == 'success') }}
-    runs-on: ubuntu-latest
-    steps:
-      # we need to checkout the repo to generate the release notes for the public repo
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: "recursive"
-          token: ${{ secrets.access-token }}
-
-      - name: Download Build Artifacts
-        uses: actions/download-artifact@v5
-        with:
-          name: build_output
-          path: ./build-artifacts
-
-      - shell: bash
-        run: |
-          ls -lR build-artifacts
-
-      - name: Create Release in this Repo
-        uses: ci4rail/fw_esp-action/actions/release@v13
-        with:
-          target_commitish: ${{ inputs.target-commitish }}
-          assets: |
-            build-artifacts/build/${{ needs.build.outputs.app-file }}
-            build-artifacts/build/${{ needs.build.outputs.fwpkg }}
-            build-artifacts/build/${{ needs.build.outputs.factory-file }}
-            build-artifacts/build/${{ needs.build.outputs.licensing-info }}
-
-      - name: Create Release in Public Repo
-        if: ${{ inputs.public-release-repo != '' }}
-        uses: ci4rail/fw_esp-action/actions/release_public@v13
-        with:
-          public-repo: ${{ inputs.public-release-repo }}
-          assets: |
-            build-artifacts/build/${{ needs.build.outputs.app-file }}
-            build-artifacts/build/${{ needs.build.outputs.fwpkg }}
-            build-artifacts/build/${{ needs.build.outputs.licensing-info }}
-          access-token: ${{ secrets.access-token }}
+    if: >-
+      ${{ always() && inputs.release && github.ref_type == 'tag' && needs.build.result == 'success' &&
+      (needs.test.result == 'success' || needs.test.result == 'skipped' || !inputs.tests-required) }}
+    uses: ./.github/workflows/release.yml
+    with:
+      artifact-prefix: ${{ inputs.artifact-prefix }}
+      target-commitish: ${{ inputs.target-commitish }}
+      public-release-repo: ${{ inputs.public-release-repo }}
+    secrets:
+      access-token: ${{ secrets.access-token }}

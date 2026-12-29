@@ -4,6 +4,7 @@ Repo with workflows build and test ESP firmware images:
 * `standard.yml`: Standard ESP firmware images (without Secure Boot)
 * `secure_bootloader.yml`: Signed Bootloaders for Secure Boot
 * `secure_app.yml`: Secure firmware images (referencing a signed bootloader)
+* `release.yml`: Releases what the other workflows built in the same workflow run (see [Several builds in one workflow](#several-builds-in-one-workflow))
 
 Beside the firmware package, the workflows also create a license archive containing
 * SPDX SBOM (Software Bill of Materials) in SPDX format
@@ -48,8 +49,7 @@ In both environments, you must have the following vars (not secrets) configured:
 ## External services required
 
 * Self-hosted github runner with dind, tags [self-hosted, linux, x64]
-* Ci4Rail Teststation with MQTT broker reachable via Tailscale (if tests are not skipped)
-* Minio server reachable for pushing firmware packages to teststation
+* Ci4Rail test stations with an MQTT broker that the self-hosted runner reaches (if tests are not skipped)
 * Azure key vault(s) for secure bootloader and app signing
 
 ## Logic
@@ -64,9 +64,7 @@ sign firmware package for production and staging (if secure)
   V
 create firmware package
   V
-push firmware package to minio
-  V
-Test firmware package from minio on test station
+test on all test setups in parallel (if configured)
 ```
 
 ### Behavior in push-tag workflows
@@ -79,6 +77,62 @@ create github release in current repo
 create github release in public repo (if configured)
 ```
 
+
+## Hardware tests
+
+`test-setups` of `secure_app.yml` and `standard.yml` is a JSON list. Each entry runs as its own job, in parallel:
+
+| key | meaning |
+|---|---|
+| `name` | unique name of the test setup |
+| `broker` | `IP:Port` of the test station's MQTT broker |
+| `master-topic` | the request is published to `<master-topic>/request` |
+| `environment` | newline-delimited `KEY=VALUE` entries (`\n` in JSON), optional. Set while `make pytest-bundle` runs, and stored as `test-environment.env` in the bundle |
+
+`secure_app.yml` tests the staging image. `make pytest-bundle` of the repo must create `pytest-bundle.zip`, with
+`test-script.sh` at its root. The [test scheduler](https://github.com/ci4rail/test-scheduler) of the test station runs it.
+
+* `teststation-request-timeout`: how long to wait for a busy test station, in seconds (default 1 h)
+* `test-timeout-minutes`: time limit of the test job, including that wait (default 6 h)
+* `tests-required: false`: a failed test is only reported. It neither fails the workflow nor prevents the release
+
+## Several builds in one workflow
+
+To release only when several builds and their tests have passed, call the build workflows with `release: false` and
+different `artifact-prefix`es, then `release.yml`:
+
+```yaml
+jobs:
+  secure:
+    uses: ci4rail/fw_esp-action/.github/workflows/secure_app.yml@v14
+    with:
+      release: false
+      artifact-prefix: "secure-"
+      # ...
+  nonsecure:
+    uses: ci4rail/fw_esp-action/.github/workflows/standard.yml@v14
+    with:
+      release: false
+      artifact-prefix: "nonsecure-"
+      # ...
+  release:
+    needs: [secure, nonsecure]
+    uses: ci4rail/fw_esp-action/.github/workflows/release.yml@v14
+    with:
+      public-release-repo: ""
+    secrets:
+      access-token: ${{ secrets.FW_CI_TOKEN }}
+```
+
+The file names of the release assets must differ between the builds. `licensing.tar.gz` always has the same name, so
+only one build may generate it. `publish-sbom` publishes nothing with `release: false`.
+
+## Changes from v13
+
+* `test-setups` replaces `teststation-broker`, `teststation-master-topic` and `test-environment`. Without it, there are
+  no hardware tests.
+* `teststation-request-timeout` works. v13 always waited 1 h.
+* Several builds and hardware tests can run in one workflow run, also on the same runner host.
 
 ## Usage
 
@@ -96,7 +150,7 @@ on:
 
 jobs:
   ci:
-    uses: ci4rail/fw_esp-action/.github/workflows/secure_bootloader.yml@v13
+    uses: ci4rail/fw_esp-action/.github/workflows/secure_bootloader.yml@v14
     with:
       firmware_signing_azure_subscription_id: ${{ vars.FIRMWARE_SIGNING_AZURE_SUBSCRIPTION_ID }}
       firmware_signing_azure_tenant_id: ${{ vars.FIRMWARE_SIGNING_AZURE_TENANT_ID }}
@@ -116,13 +170,13 @@ on:
 
 jobs:
   ci:
-    uses: ci4rail/fw_esp-action/.github/workflows/secure_app.yml@v13
+    uses: ci4rail/fw_esp-action/.github/workflows/secure_app.yml@v14
     with:
       firmware_signing_azure_subscription_id: ${{ vars.FIRMWARE_SIGNING_AZURE_SUBSCRIPTION_ID }}
       firmware_signing_azure_tenant_id: ${{ vars.FIRMWARE_SIGNING_AZURE_TENANT_ID }}
-      teststation-broker: lizard-rpi:1883
-      test-name: "sio06-all"
-      test-device-name: "sio06-1"
+      test-setups: |
+        [{"name": "sio06", "broker": "lizard-rpi:1883", "master-topic": "teststation-sio06",
+          "environment": "DUT_FIRMWARE_BUILD_DIR=build-secure"}]
       target-commitish: "main"
       bootloader-repo: "ci4rail/fw_esp_sio06_01_bootloader"
       bootloader-release-tag: "1.0.0"
@@ -150,11 +204,8 @@ on:
 
 jobs:
   ci:
-    uses: ci4rail/fw_esp-action/.github/workflows/standard.yml@v13
+    uses: ci4rail/fw_esp-action/.github/workflows/standard.yml@v14
     with:
-      teststation-broker: lizard-rpi:1883
-      test-name: ""
-      test-device-name: "dummy-device"
       target-commitish: ""
       license-contact: "info@ci4rail.com"
       company: "Ci4rail GmbH"
@@ -162,6 +213,3 @@ jobs:
       generate-licensing-info: false
     secrets:
       access-token: ${{ secrets.FW_CI_TOKEN }}
-      tailscale-key: ${{ secrets.YODA_TAILSCALE_AUTHKEY }}
-      minio-access-key: ${{ secrets.MINIO_ACCESS_KEY }}
-      minio-secret-key: ${{ secrets.MINIO_SECRET_KEY }}

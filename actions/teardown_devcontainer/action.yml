@@ -8,6 +8,8 @@ runs:
       shell: bash
       id: teardown
       run: |
-        container_name=esp-devc-${{ github.run_id }}
-        docker stop -t 1 ${container_name} || true
-        docker rm ${container_name} || true
+        # ESP_DEVC_NAME is set by setup_devcontainer
+        if [[ -n "${ESP_DEVC_NAME:-}" ]]; then
+          docker stop -t 1 "${ESP_DEVC_NAME}" || true
+          docker rm "${ESP_DEVC_NAME}" || true
+        fi

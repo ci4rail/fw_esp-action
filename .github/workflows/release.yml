@@ -1,0 +1,63 @@
+name: ESP32 Firmware Release Workflow
+
+# Releases what secure_app.yml and standard.yml built in the same workflow run. They call it themselves unless their
+# input release is false. Then the caller runs it after all its builds and tests.
+
+on:
+  workflow_call:
+    inputs:
+      artifact-prefix:
+        description: "Release only the build with this artifact prefix. Empty: all builds of the workflow run"
+        type: string
+        required: false
+        default: ""
+      target-commitish:
+        description: "The commitish value that determines where the Git tag is created from. Can be any branch or commit SHA. Default: the repository's default branch (usually main)."
+        type: string
+        required: false
+        default: ""
+      public-release-repo:
+        description: "Public release repository. (don't publish if empty)"
+        type: string
+        required: false
+        default: ""
+    secrets:
+      access-token:
+        description: "Personal access token for private repos"
+        required: true
+
+jobs:
+  release:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      # we need to checkout the repo to generate the release notes for the public repo
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: "recursive"
+          token: ${{ secrets.access-token }}
+
+      - name: Download release assets
+        uses: actions/download-artifact@v5
+        with:
+          pattern: "${{ inputs.artifact-prefix || '*' }}release-assets-*"
+          path: ./release-assets
+          merge-multiple: true
+
+      - shell: bash
+        run: ls -lR release-assets
+
+      - name: Create Release in this Repo
+        uses: ci4rail/fw_esp-action/actions/release@v14
+        with:
+          target_commitish: ${{ inputs.target-commitish }}
+          assets: release-assets/private/*
+
+      - name: Create Release in Public Repo
+        if: ${{ inputs.public-release-repo != '' }}
+        uses: ci4rail/fw_esp-action/actions/release_public@v14
+        with:
+          public-repo: ${{ inputs.public-release-repo }}
+          assets: release-assets/public/*
+          access-token: ${{ secrets.access-token }}

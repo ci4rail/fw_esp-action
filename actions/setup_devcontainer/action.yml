@@ -18,7 +18,9 @@ runs:
             exit 1
         fi
 
-        container_name=esp-devc-${{ github.run_id }}
+        # unique per runner: jobs of one run can run at the same time on the same host
+        container_name="esp-devc-${{ github.run_id }}-${RUNNER_NAME//[^A-Za-z0-9_.-]/-}"
+        echo "ESP_DEVC_NAME=${container_name}" >> "$GITHUB_ENV"
         echo "builder-container-name=${container_name}" >> "$GITHUB_OUTPUT"
         ${{ github.action_path }}/setup.sh "${builder_image}" "$(id -u)" "$(id -g)" "${container_name}"  
 

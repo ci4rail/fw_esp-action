@@ -12,7 +12,7 @@ runs:
         rm -rf build*
         project=$(grep -m1 -o 'project([^)]*)' CMakeLists.txt | sed 's/project(\(.*\))/\1/')
         echo "project=$(echo ${project})" >> $GITHUB_OUTPUT
-        ${{ github.action_path }}/../run_in_devcontainer/run.sh ${{ github.run_id }}  "make bootloader"  
+        ${{ github.action_path }}/../run_in_devcontainer/run.sh  "make bootloader"  
         ${{ github.action_path }}/post_build.sh "${project}"
 
 outputs:
