@@ -39,6 +39,13 @@ on:
         required: false
         type: number
         default: 360
+      test-runner-label:
+        description: |
+          Label of the runners for the hardware tests. A test job occupies its runner while it waits for the test
+          station. Empty: the same runners as for the build
+        required: false
+        type: string
+        default: ""
       tests-required:
         description: "Whether a failed hardware test fails the workflow and prevents the release. If false, it is only reported"
         required: false
@@ -354,7 +361,7 @@ jobs:
   test-staging:
     if: inputs.test-setups != '[]'
     needs: [build, sign]
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ${{ fromJSON(inputs.test-runner-label != '' && format('["{0}"]', inputs.test-runner-label) || '["self-hosted", "linux", "x64"]') }}
     name: test (${{ matrix.setup.name }})
     timeout-minutes: ${{ inputs.test-timeout-minutes }}
     continue-on-error: ${{ !inputs.tests-required }}

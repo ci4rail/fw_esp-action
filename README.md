@@ -94,6 +94,9 @@ create github release in public repo (if configured)
 
 * `teststation-request-timeout`: how long to wait for a busy test station, in seconds (default 1 h)
 * `test-timeout-minutes`: time limit of the test job, including that wait (default 6 h)
+* `test-runner-label`: label of the runners for the test jobs. A test job occupies its runner while it waits for the test
+  station, and setups are only tested in parallel if there are enough runners. Register these runners with
+  `--no-default-labels --labels <label>`, otherwise they also take build jobs. They need Docker, as the build runners do
 * `tests-required: false`: a failed test is only reported. It neither fails the workflow nor prevents the release
 
 ## Several builds in one workflow
